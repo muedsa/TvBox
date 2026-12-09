@@ -7,13 +7,13 @@
 为AndroidTV提供一个插件化的媒体容器。
 
 ## Plugin
-插件为.tbp后缀文件，你可以复制文件到Android公共下载目录，在应用中手动安装到内部。  
+插件为 .tbp 后缀文件，可在应用内「添加插件」选择文件安装，或在文件管理器中直接打开 .tbp 安装到内部。
+
 推荐topic: [tvbox-plugin](https://github.com/topics/tvbox-plugin)  
 [插件安装教程](doc/InstallPlugin.md)  
 
 ## Requirement
-Minimum Android Version: [API 24(Android 7.0 Nougat)](https://developer.android.com/about/versions/nougat)  
-**添加内部插件需要文件权限，请在设置手动授权(Android 13+还需要允许文件特殊权限)**
+Minimum Android Version: [API 24(Android 7.0 Nougat)](https://developer.android.com/about/versions/nougat)
 
 ## Development
 - API: https://github.com/muedsa/TvBoxPlugin

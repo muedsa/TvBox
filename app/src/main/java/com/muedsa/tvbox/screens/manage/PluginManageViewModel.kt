@@ -1,14 +1,11 @@
 package com.muedsa.tvbox.screens.manage
 
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Environment
+import android.net.Uri
 import androidx.compose.runtime.Immutable
-import androidx.core.content.ContextCompat
 import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.muedsa.tvbox.APP_PERMISSIONS
 import com.muedsa.tvbox.plugin.LoadedPlugins
 import com.muedsa.tvbox.plugin.PluginInfo
 import com.muedsa.tvbox.plugin.PluginManager
@@ -20,7 +17,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -88,28 +84,10 @@ class PluginManageScreenViewModel @Inject constructor(
         }
     }
 
-    private val _downloadPluginFilesSF = MutableStateFlow<List<File>>(emptyList())
-    val downloadDir: File =
-        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-    val downloadPluginFilesSF = _downloadPluginFilesSF.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(60_000),
-        initialValue = emptyList()
-    )
-
-    fun loadDownloadPluginFiles() {
-        viewModelScope.launch {
-            val files = downloadDir.listFiles()
-                ?.filter { it.isFile && it.canRead() && it.name.endsWith(PluginManager.PLUGIN_FILE_SUFFIX) }
-                ?: emptyList()
-            _downloadPluginFilesSF.emit(files)
-        }
-    }
-
-    fun installPlugin(file: File, onSuccess: () -> Unit, onFailure: (Throwable) -> Unit) {
+    fun installPlugin(uri: Uri, onSuccess: () -> Unit, onFailure: (Throwable) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                PluginManager.installPlugin(context, file)
+                PluginManager.installPlugin(context, uri)
                 withContext(Dispatchers.Main) { onSuccess() }
             } catch (throwable: Throwable) {
                 Timber.e(throwable)
@@ -168,10 +146,6 @@ class PluginManageScreenViewModel @Inject constructor(
                 }
             }
         }
-    }
-
-    fun hasPermissions(): Boolean {
-        return APP_PERMISSIONS.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
     }
 
     init {

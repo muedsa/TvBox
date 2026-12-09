@@ -1,5 +1,6 @@
 package com.muedsa.tvbox.screens.manage
 
+import android.content.ActivityNotFoundException
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -50,7 +51,6 @@ import com.muedsa.compose.tv.useLocalRightSideDrawerController
 import com.muedsa.compose.tv.useLocalToastMsgBoxController
 import com.muedsa.compose.tv.widget.ErrorScreen
 import com.muedsa.compose.tv.widget.LoadingScreen
-import com.muedsa.tvbox.APP_PERMISSIONS
 import com.muedsa.tvbox.plugin.LoadedPlugins
 import com.muedsa.tvbox.plugin.PluginManager
 import com.muedsa.tvbox.screens.NavigationItems
@@ -94,11 +94,19 @@ fun PluginManage(
     val drawerController = useLocalRightSideDrawerController()
     val context = LocalContext.current
 
-    var hasPermission by remember { mutableStateOf(pluginManageScreenViewModel.hasPermissions()) }
-    val permissionRequester = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) {
-        hasPermission = it.values.all { it }
+    val installLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pluginManageScreenViewModel.installPlugin(
+                uri = uri,
+                onSuccess = {
+                    toastController.success("已安装插件")
+                    pluginManageScreenViewModel.refreshPluginInfoList()
+                },
+                onFailure = { toastController.error("安装失败 ${it.message}") }
+            )
+        }
     }
 
     var deleteMode by remember { mutableStateOf(false) }
@@ -290,14 +298,10 @@ fun PluginManage(
                     modifier = Modifier.padding(10.dp),
                     onClick = {
                         deleteMode = false
-                        if (hasPermission) {
-                            popPluginInstall(
-                                drawerController = drawerController,
-                                toastController = toastController,
-                                pluginManageScreenViewModel = pluginManageScreenViewModel
-                            )
-                        } else {
-                            permissionRequester.launch(APP_PERMISSIONS.toTypedArray())
+                        try {
+                            installLauncher.launch(arrayOf("*/*"))
+                        } catch (_: ActivityNotFoundException) {
+                            toastController.warning("当前设备没有文件选择器，请用文件管理器打开 .tbp 安装")
                         }
                     },
                     image = {
