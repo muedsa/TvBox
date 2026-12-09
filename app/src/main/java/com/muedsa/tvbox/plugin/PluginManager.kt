@@ -15,9 +15,11 @@ import com.muedsa.tvbox.store.PluginPerfStore
 import com.muedsa.tvbox.tool.IPv6Checker
 import com.muedsa.util.AppUtil
 import dalvik.system.PathClassLoader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,6 +31,16 @@ import java.io.FileOutputStream
 
 object PluginManager {
     private val mutex = Mutex()
+
+    sealed interface InitState {
+        data object Idle : InitState
+        data object Loading : InitState
+        data object Ready : InitState
+        data class Failed(val error: Throwable) : InitState
+    }
+
+    private val _initState = MutableStateFlow<InitState>(InitState.Idle)
+    val initState: StateFlow<InitState> = _initState.asStateFlow()
 
     const val PLUGIN_META_KEY = "tv_box_plugin_key"
     const val PLUGIN_META_API_VERSION_KEY = "tv_box_plugin_api_version"
@@ -48,13 +60,16 @@ object PluginManager {
     fun getCurrentPlugin(): Plugin =
         pluginFlow.value ?: throw RuntimeException("插件还未初始化")
 
-    suspend fun init(context: Context, iPv6Status: IPv6Checker.IPv6Status) = mutex.withLock {
-        if (!isInit()) {
-            pluginDir = context.getExternalFilesDir("plugins")!!
-//        pluginDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-//            .resolve("com.muedsa.tvbox")
-//            .resolve("plugins")
-//            .apply { mkdirs() }
+    suspend fun init(context: Context, iPv6Status: IPv6Checker.IPv6Status): Boolean = mutex.withLock {
+        if (initialized) return@withLock true
+        _initState.value = InitState.Loading
+        try {
+            // 外部存储不可用时退回内部存储
+            pluginDir = context.getExternalFilesDir("plugins")
+                ?: File(context.filesDir, "plugins")
+            if (!pluginDir.exists() && !pluginDir.mkdirs()) {
+                error("无法创建插件目录: ${pluginDir.absolutePath}")
+            }
             Timber.i("init PluginManager pluginDir:${pluginDir.absolutePath}")
             pluginOATDir = pluginDir.resolve("oat")
             Timber.i("init PluginManager pluginOATDir:${pluginOATDir.absolutePath}")
@@ -66,6 +81,13 @@ object PluginManager {
             )
             Timber.i("init PluginManager $sharedTvBoxContext")
             initialized = true
+            _initState.value = InitState.Ready
+            true
+        } catch (throwable: Throwable) {
+            if (throwable is CancellationException) throw throwable
+            Timber.e(throwable, "init PluginManager error")
+            _initState.value = InitState.Failed(throwable)
+            false
         }
     }
 

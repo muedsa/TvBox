@@ -38,9 +38,14 @@ class InstallPluginActivity : ComponentActivity() {
             runCatching {
                 uiState = "💡正在安装插件... {{{(>_<)}}}\n${uri}"
                 val iPv6Status = withContext(Dispatchers.IO) {
-                    IPv6Checker.checkIPv6Support()
+                    runCatching { IPv6Checker.checkIPv6Support() }
+                        .getOrDefault(IPv6Checker.IPv6Status.NO_IPV6_CONNECTION)
                 }
-                PluginManager.init(context = applicationContext, iPv6Status = iPv6Status)
+                val initialized = PluginManager.init(context = applicationContext, iPv6Status = iPv6Status)
+                check(initialized) {
+                    (PluginManager.initState.value as? PluginManager.InitState.Failed)
+                        ?.error?.message ?: "插件管理器初始化失败"
+                }
                 PluginManager.installPlugin(context = applicationContext, uri = uri)
             }.onSuccess {
                 uiState = "✅插件安装成功!!! ╰(*°▽°*)╯\n${uri}"
