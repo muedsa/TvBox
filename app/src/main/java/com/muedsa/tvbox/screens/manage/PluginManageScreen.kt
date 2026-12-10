@@ -1,9 +1,6 @@
 package com.muedsa.tvbox.screens.manage
 
-import android.content.ActivityNotFoundException
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,21 +90,6 @@ fun PluginManage(
     val toastController = useLocalToastMsgBoxController()
     val drawerController = useLocalRightSideDrawerController()
     val context = LocalContext.current
-
-    val installLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            pluginManageScreenViewModel.installPlugin(
-                uri = uri,
-                onSuccess = {
-                    toastController.success("已安装插件")
-                    pluginManageScreenViewModel.refreshPluginInfoList()
-                },
-                onFailure = { toastController.error("安装失败 ${it.message}") }
-            )
-        }
-    }
 
     var deleteMode by remember { mutableStateOf(false) }
 
@@ -298,11 +280,11 @@ fun PluginManage(
                     modifier = Modifier.padding(10.dp),
                     onClick = {
                         deleteMode = false
-                        try {
-                            installLauncher.launch(arrayOf("*/*"))
-                        } catch (_: ActivityNotFoundException) {
-                            toastController.warning("当前设备没有文件选择器，请用文件管理器打开 .tbp 安装")
-                        }
+                        popPluginInstall(
+                            drawerController = drawerController,
+                            toastController = toastController,
+                            pluginManageScreenViewModel = pluginManageScreenViewModel,
+                        )
                     },
                     image = {
                         Icon(

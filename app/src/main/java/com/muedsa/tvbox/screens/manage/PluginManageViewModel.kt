@@ -2,6 +2,7 @@ package com.muedsa.tvbox.screens.manage
 
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import androidx.compose.runtime.Immutable
 import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.ViewModel
@@ -17,11 +18,14 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import timber.log.Timber
 import java.io.File
 import javax.inject.Inject
@@ -32,6 +36,7 @@ class PluginManageScreenViewModel @Inject constructor(
     private val favoriteMediaDao: FavoriteMediaDao,
     private val episodeProgressDao: EpisodeProgressDao,
     private val dateStoreRepo: DataStoreRepo,
+    private val okHttpClient: OkHttpClient,
 ) : ViewModel() {
 
     private val internalUiState = MutableSharedFlow<PluginManageUiState>()
@@ -93,6 +98,75 @@ class PluginManageScreenViewModel @Inject constructor(
                 Timber.e(throwable)
                 withContext(Dispatchers.Main) { onFailure(throwable) }
             }
+        }
+    }
+
+    fun installPlugin(file: File, onSuccess: () -> Unit, onFailure: (Throwable) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                PluginManager.installPlugin(context, file)
+                withContext(Dispatchers.Main) { onSuccess() }
+            } catch (throwable: Throwable) {
+                Timber.e(throwable)
+                withContext(Dispatchers.Main) { onFailure(throwable) }
+            }
+        }
+    }
+
+    fun installPluginFromUrl(url: String, onSuccess: () -> Unit, onFailure: (Throwable) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                require(url.startsWith("http://") || url.startsWith("https://")) {
+                    "仅支持 http/https 链接"
+                }
+                val request = Request.Builder().url(url).build()
+                okHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        error("下载失败: HTTP ${response.code}")
+                    }
+                    val tempFile = File.createTempFile("plugin_", ".tbp", context.cacheDir)
+                    try {
+                        response.body.byteStream().use { input ->
+                            tempFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        if (tempFile.length() > MAX_PLUGIN_SIZE) {
+                            error("插件文件过大")
+                        }
+                        PluginManager.installPlugin(context, tempFile)
+                    } finally {
+                        tempFile.delete()
+                    }
+                }
+                withContext(Dispatchers.Main) { onSuccess() }
+            } catch (throwable: Throwable) {
+                Timber.e(throwable)
+                withContext(Dispatchers.Main) { onFailure(throwable) }
+            }
+        }
+    }
+
+    private val _downloadPluginFilesSF = MutableStateFlow<List<File>>(emptyList())
+    val downloadPluginFilesSF = _downloadPluginFilesSF.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(60_000),
+        initialValue = emptyList(),
+    )
+
+    fun loadDownloadPluginFiles() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val downloadsDir =
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val files = listOf(downloadsDir, File(downloadsDir, "tvbox"))
+                .flatMap { dir ->
+                    dir.listFiles()
+                        ?.filter {
+                            it.isFile &&
+                                    it.canRead() &&
+                                    it.name.endsWith(PluginManager.PLUGIN_FILE_SUFFIX, ignoreCase = true)
+                        }
+                        .orEmpty()
+                }
+            _downloadPluginFilesSF.value = files
         }
     }
 
@@ -164,6 +238,10 @@ class PluginManageScreenViewModel @Inject constructor(
                 else -> refreshPluginInfoList()
             }
         }
+    }
+
+    private companion object {
+        const val MAX_PLUGIN_SIZE = 200L * 1024 * 1024
     }
 }
 
