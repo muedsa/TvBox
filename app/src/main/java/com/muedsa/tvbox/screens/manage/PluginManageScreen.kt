@@ -49,6 +49,7 @@ import com.muedsa.compose.tv.useLocalToastMsgBoxController
 import com.muedsa.compose.tv.widget.ErrorScreen
 import com.muedsa.compose.tv.widget.LoadingScreen
 import com.muedsa.tvbox.plugin.LoadedPlugins
+import com.muedsa.tvbox.plugin.PluginCandidate
 import com.muedsa.tvbox.plugin.PluginManager
 import com.muedsa.tvbox.screens.NavigationItems
 import com.muedsa.tvbox.screens.SPECIAL_DESTINATION_PLUGIN_HOME
@@ -92,6 +93,7 @@ fun PluginManage(
     val context = LocalContext.current
 
     var deleteMode by remember { mutableStateOf(false) }
+    var pendingCandidate by remember { mutableStateOf<PluginCandidate?>(null) }
 
     BackHandler(enabled = deleteMode) {
         deleteMode = false
@@ -136,7 +138,7 @@ fun PluginManage(
                 .weight(1f),
             columns = GridCells.Fixed(3)
         ) {
-            items(loadedPlugins.plugins) {
+            items(loadedPlugins.plugins, key = { it.packageName }) {
                 WideClassicCard(
                     modifier = Modifier
                         .focusOnMount(it.packageName)
@@ -196,9 +198,9 @@ fun PluginManage(
                             Row {
                                 val style = LocalTextStyle.current
                                 val s = remember { style.copy(fontSize = style.fontSize.times(0.8f)) }
-                                if (apiVersion != it.apiVersion) {
+                                if (!PluginManager.isApiCompatible(context, it.apiVersion)) {
                                     Text(
-                                        text = "API版本不一致(API:${it.apiVersion})",
+                                        text = "API版本不兼容(API:${it.apiVersion})",
                                         color = Color(0XFF_FB_65_42),
                                         style = s
                                     )
@@ -219,7 +221,7 @@ fun PluginManage(
                     })
             }
 
-            items(loadedPlugins.invalidFiles) {
+            items(loadedPlugins.invalidFiles, key = { it.absolutePath }) {
                 WideClassicCard(
                     modifier = Modifier.padding(10.dp),
                     onClick = {
@@ -284,6 +286,7 @@ fun PluginManage(
                             drawerController = drawerController,
                             toastController = toastController,
                             pluginManageScreenViewModel = pluginManageScreenViewModel,
+                            onCandidateReady = { pendingCandidate = it },
                         )
                     },
                     image = {
@@ -318,5 +321,38 @@ fun PluginManage(
                 style = MaterialTheme.typography.labelSmall
             )
         }
+    }
+
+    pendingCandidate?.let { candidate ->
+        PluginInstallConfirmHost(
+            candidate = candidate,
+            onConfirm = {
+                pluginManageScreenViewModel.installCandidate(
+                    candidate = candidate,
+                    onSuccess = {
+                        pendingCandidate = null
+                        toastController.success("已安装插件")
+                        pluginManageScreenViewModel.refreshPluginInfoList()
+                    },
+                    onFailure = { toastController.error(it) },
+                )
+            },
+            onCancel = {
+                pluginManageScreenViewModel.discardCandidate(candidate)
+                pendingCandidate = null
+            },
+            onUninstallOld = {
+                pluginManageScreenViewModel.uninstallPluginByPackage(
+                    packageName = candidate.info.packageName,
+                    onSuccess = {
+                        pluginManageScreenViewModel.discardCandidate(candidate)
+                        pendingCandidate = null
+                        toastController.success("已卸载旧版本，请重新选择文件安装")
+                        pluginManageScreenViewModel.refreshPluginInfoList()
+                    },
+                    onFailure = { toastController.error(it?.message ?: "卸载失败") },
+                )
+            },
+        )
     }
 }

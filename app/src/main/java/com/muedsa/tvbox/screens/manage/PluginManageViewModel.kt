@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.muedsa.tvbox.plugin.LoadedPlugins
+import com.muedsa.tvbox.plugin.PluginCandidate
 import com.muedsa.tvbox.plugin.PluginInfo
 import com.muedsa.tvbox.plugin.PluginManager
 import com.muedsa.tvbox.room.dao.EpisodeProgressDao
@@ -89,11 +90,11 @@ class PluginManageScreenViewModel @Inject constructor(
         }
     }
 
-    fun installPlugin(uri: Uri, onSuccess: () -> Unit, onFailure: (Throwable) -> Unit) {
+    fun prepareCandidate(file: File, onReady: (PluginCandidate) -> Unit, onFailure: (Throwable) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                PluginManager.installPlugin(context, uri)
-                withContext(Dispatchers.Main) { onSuccess() }
+                val candidate = PluginManager.inspectPlugin(context, file)
+                withContext(Dispatchers.Main) { onReady(candidate) }
             } catch (throwable: Throwable) {
                 Timber.e(throwable)
                 withContext(Dispatchers.Main) { onFailure(throwable) }
@@ -101,11 +102,11 @@ class PluginManageScreenViewModel @Inject constructor(
         }
     }
 
-    fun installPlugin(file: File, onSuccess: () -> Unit, onFailure: (Throwable) -> Unit) {
+    fun prepareCandidate(uri: Uri, onReady: (PluginCandidate) -> Unit, onFailure: (Throwable) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                PluginManager.installPlugin(context, file)
-                withContext(Dispatchers.Main) { onSuccess() }
+                val candidate = PluginManager.inspectPlugin(context, uri)
+                withContext(Dispatchers.Main) { onReady(candidate) }
             } catch (throwable: Throwable) {
                 Timber.e(throwable)
                 withContext(Dispatchers.Main) { onFailure(throwable) }
@@ -113,34 +114,108 @@ class PluginManageScreenViewModel @Inject constructor(
         }
     }
 
-    fun installPluginFromUrl(url: String, onSuccess: () -> Unit, onFailure: (Throwable) -> Unit) {
+    fun prepareCandidateFromUrl(
+        url: String,
+        onReady: (PluginCandidate) -> Unit,
+        onFailure: (Throwable) -> Unit,
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
+            var tempFile: File? = null
             try {
                 require(url.startsWith("http://") || url.startsWith("https://")) {
                     "仅支持 http/https 链接"
                 }
-                val request = Request.Builder().url(url).build()
-                okHttpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        error("下载失败: HTTP ${response.code}")
-                    }
-                    val tempFile = File.createTempFile("plugin_", ".tbp", context.cacheDir)
-                    try {
-                        response.body.byteStream().use { input ->
-                            tempFile.outputStream().use { output -> input.copyTo(output) }
-                        }
-                        if (tempFile.length() > MAX_PLUGIN_SIZE) {
+                val file = File.createTempFile("plugin_", ".tbp", context.cacheDir)
+                tempFile = file
+                downloadToFile(url, file)
+                val candidate = PluginManager.inspectPlugin(context, file, temporary = true)
+                tempFile = null // 临时文件所有权交给 candidate
+                withContext(Dispatchers.Main) { onReady(candidate) }
+            } catch (throwable: Throwable) {
+                tempFile?.delete()
+                Timber.e(throwable)
+                withContext(Dispatchers.Main) { onFailure(throwable) }
+            }
+        }
+    }
+
+    private fun downloadToFile(url: String, file: File) {
+        val request = Request.Builder().url(url).build()
+        okHttpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                error("下载失败: HTTP ${response.code}")
+            }
+            var total = 0L
+            response.body.byteStream().use { input ->
+                file.outputStream().use { output ->
+                    val buffer = ByteArray(8 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        total += read
+                        if (total > MAX_PLUGIN_SIZE) {
                             error("插件文件过大")
                         }
-                        PluginManager.installPlugin(context, tempFile)
-                    } finally {
-                        tempFile.delete()
+                        output.write(buffer, 0, read)
                     }
+                }
+            }
+        }
+    }
+
+    fun installCandidate(
+        candidate: PluginCandidate,
+        onSuccess: () -> Unit,
+        onFailure: (Throwable) -> Unit,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                PluginManager.installPlugin(context, candidate)
+                if (candidate.temporary) {
+                    candidate.file.delete()
                 }
                 withContext(Dispatchers.Main) { onSuccess() }
             } catch (throwable: Throwable) {
                 Timber.e(throwable)
                 withContext(Dispatchers.Main) { onFailure(throwable) }
+            }
+        }
+    }
+
+    fun discardCandidate(candidate: PluginCandidate) {
+        if (candidate.temporary) {
+            candidate.file.delete()
+        }
+    }
+
+    fun uninstallPluginByPackage(
+        packageName: String,
+        onSuccess: () -> Unit,
+        onFailure: (Throwable?) -> Unit,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (PluginManager.uninstallPluginByPackage(context, packageName)) {
+                    favoriteMediaDao.deleteByPluginPackage(pluginPackage = packageName)
+                    episodeProgressDao.deleteByPluginPackage(pluginPackage = packageName)
+                    dateStoreRepo.pluginDataStore.edit { prefs ->
+                        val prefix = PluginKeyCache.getGlobalKeyPrefix(pluginPackage = packageName)
+                        val keys = prefs.asMap().keys.filter { it.name.startsWith(prefix) }
+                        keys.forEach { prefs.remove(it) }
+                    }
+                    withContext(Dispatchers.Main) {
+                        onSuccess()
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        onFailure(null)
+                    }
+                }
+            } catch (throwable: Throwable) {
+                Timber.e(throwable)
+                withContext(Dispatchers.Main) {
+                    onFailure(throwable)
+                }
             }
         }
     }
@@ -173,7 +248,7 @@ class PluginManageScreenViewModel @Inject constructor(
     fun uninstallPlugin(pluginInfo: PluginInfo, onSuccess: () -> Unit, onFailure: (Throwable?) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                if (PluginManager.uninstallPlugin(pluginInfo)) {
+                if (PluginManager.uninstallPlugin(context, pluginInfo)) {
                     favoriteMediaDao.deleteByPluginPackage(pluginPackage = pluginInfo.packageName)
                     episodeProgressDao.deleteByPluginPackage(pluginPackage = pluginInfo.packageName)
                     dateStoreRepo.pluginDataStore.edit { prefs ->

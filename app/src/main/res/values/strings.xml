@@ -1,3 +1,33 @@
 <resources>
     <string name="app_name">TvBox</string>
+
+    <string name="plugin_install_title">安装插件</string>
+    <string name="plugin_install_update_title">更新插件</string>
+    <string name="plugin_install_label_package">包名</string>
+    <string name="plugin_install_label_version">版本</string>
+    <string name="plugin_install_label_api">API</string>
+    <string name="plugin_install_label_size">大小</string>
+    <string name="plugin_install_label_signer">签名</string>
+    <string name="plugin_install_signer_first">首次安装</string>
+    <string name="plugin_install_warning_title">⚠ 风险提示（请务必阅读）</string>
+    <string-array name="plugin_install_risks">
+        <item>插件是第三方代码，与 TvBox 运行在同一进程，拥有与应用相同的权限，可访问网络、文件与应用数据。</item>
+        <item>插件可以读取或修改收藏、播放进度、插件设置、登录 Cookie 等数据，也可以把这些数据发送到任意服务器。</item>
+        <item>TvBox 无法审计插件行为，也无法限制其权限；插件崩溃或恶意行为会直接影响整个应用。</item>
+        <item>卸载插件不会撤销它已经造成的影响。请只安装来自可信作者的插件；无法确认来源时请取消。</item>
+        <item>应用会阻止「同包名但签名不同」的替换，但首次安装无法判断插件是否安全，是否安装由你自行决定。</item>
+    </string-array>
+    <string name="plugin_install_confirm">安装（并确认以上风险）</string>
+    <string name="plugin_install_update_confirm">更新（并确认以上风险）</string>
+    <string name="plugin_install_cancel">取消</string>
+    <string name="plugin_install_uninstall_old">卸载旧版本</string>
+    <string name="plugin_install_signer_changed">签名与已安装版本不一致</string>
+    <string name="plugin_install_signer_changed_guide">该插件签名与已安装版本不同，可能被替换。请先卸载旧版本后再安装。</string>
+    <string name="plugin_install_api_incompatible">插件 API 版本与当前应用不兼容，无法安装</string>
+    <string name="plugin_install_debug_note">当前为调试构建，签名校验已放宽。</string>
+    <string name="plugin_install_loading">正在解析插件…</string>
+    <string name="plugin_install_installing">正在安装插件…</string>
+    <string name="plugin_install_success">插件安装成功</string>
+    <string name="plugin_install_failed">安装失败</string>
+    <string name="plugin_install_done">完成</string>
 </resources>

@@ -6,7 +6,6 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.core.content.pm.PackageInfoCompat
-import androidx.core.net.toFile
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import com.muedsa.tvbox.api.plugin.IPlugin
@@ -48,6 +47,8 @@ object PluginManager {
     const val PLUGIN_META_KEY_VALUE = "com.muedsa.tvbox"
 
     const val PLUGIN_FILE_SUFFIX = ".tbp"
+    private const val MIN_SUPPORTED_PLUGIN_API = 1
+    private const val MAX_PLUGIN_SIZE = 200L * 1024 * 1024
     private lateinit var pluginDir: File
     private lateinit var pluginOATDir: File
     lateinit var sharedTvBoxContext: SharedTvBoxContext
@@ -64,9 +65,8 @@ object PluginManager {
         if (initialized) return@withLock true
         _initState.value = InitState.Loading
         try {
-            // 外部存储不可用时退回内部存储
-            pluginDir = context.getExternalFilesDir("plugins")
-                ?: File(context.filesDir, "plugins")
+            // 插件可执行载荷放内部存储；旧版外部目录的插件在下方迁移
+            pluginDir = File(context.filesDir, "plugins")
             if (!pluginDir.exists() && !pluginDir.mkdirs()) {
                 error("无法创建插件目录: ${pluginDir.absolutePath}")
             }
@@ -80,6 +80,7 @@ object PluginManager {
                 iPv6Status = iPv6Status
             )
             Timber.i("init PluginManager $sharedTvBoxContext")
+            migrateLegacyPlugins(context)
             initialized = true
             _initState.value = InitState.Ready
             true
@@ -205,9 +206,10 @@ object PluginManager {
         pluginInfo: PluginInfo,
         pluginDataStore: DataStore<Preferences>
     ) = mutex.withLock {
+        val pluginFile = File(pluginInfo.sourcePath)
+        if (!pluginFile.exists() || !pluginFile.isFile) throw RuntimeException("plugin file not found")
+        verifyPluginFile(context, pluginInfo)
         _pluginPool.computeIfAbsent(pluginInfo.sourcePath) {
-            val pluginFile = File(pluginInfo.sourcePath)
-            if (!pluginFile.exists() || !pluginFile.isFile) throw RuntimeException("plugin file not found")
             val classLoader = PathClassLoader(pluginFile.path, context.classLoader)
             try {
                 val pluginClz = classLoader.loadClass(pluginInfo.entryPointImpl)
@@ -237,49 +239,83 @@ object PluginManager {
         }
     }
 
-    suspend fun installPlugin(context: Context, uri: Uri) {
-        when (uri.scheme) {
-            "content" -> {
-                val cacheDir = context.externalCacheDir ?: context.cacheDir
-                val tempFile = withContext(Dispatchers.IO) {
-                    File.createTempFile("temp_plugin_", ".tbp", cacheDir)
-                }
-                try {
-                    copyToFile(context = context, uri = uri, file = tempFile)
-                    installPlugin(context = context, file = tempFile)
-                } finally {
-                    tempFile.delete()
-                }
-            }
-            "file" -> {
-                installPlugin(context = context, file = uri.toFile())
-            }
-            else -> {
-                throw RuntimeException("不支持的scheme:${uri.scheme}")
-            }
+    fun inspectPlugin(
+        context: Context,
+        file: File,
+        temporary: Boolean = false,
+    ): PluginCandidate {
+        require(file.exists() && file.isFile) { "插件文件不存在" }
+        require(file.length() >= 1L && file.length() <= MAX_PLUGIN_SIZE) { "插件文件大小异常" }
+        val info = parsePluginInfo(context.packageManager, file.absolutePath)
+        val signer = PluginSignature.certSha256(context, file.absolutePath)
+            ?: throw IllegalStateException("插件未签名，拒绝安装")
+        return PluginCandidate(
+            file = file,
+            info = info,
+            signerSha256 = signer,
+            sizeBytes = file.length(),
+            temporary = temporary,
+        )
+    }
+
+    suspend fun inspectPlugin(context: Context, uri: Uri): PluginCandidate {
+        val tempFile = withContext(Dispatchers.IO) {
+            File.createTempFile("plugin_", ".tbp", context.cacheDir)
+        }
+        try {
+            copyToFile(context = context, uri = uri, file = tempFile)
+            return inspectPlugin(context = context, file = tempFile, temporary = true)
+        } catch (throwable: Throwable) {
+            tempFile.delete()
+            throw throwable
         }
     }
 
-    fun copyToFile(context: Context, uri: Uri, file: File) {
+    suspend fun copyToFile(context: Context, uri: Uri, file: File) = withContext(Dispatchers.IO) {
         context.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(file).use { output ->
-                val buffer = ByteArray(4096)
-                var bytesRead: Int
-                while (input.read(buffer).also { bytesRead = it } != -1) {
-                    output.write(buffer, 0, bytesRead)
-                }
+                input.copyTo(output)
             }
-        } ?: throw Exception("不能获取文件内容: $uri")
+        } ?: throw IllegalStateException("不能获取文件内容: $uri")
     }
 
-    suspend fun installPlugin(context: Context, file: File) = mutex.withLock {
-        val packageManager = context.packageManager
-        val info = parsePluginInfo(packageManager, file.absolutePath)
-        val newFile = pluginDir.resolve(info.packageName + PLUGIN_FILE_SUFFIX)
-        file.copyTo(newFile, true).setReadOnly()
+    suspend fun installPlugin(context: Context, candidate: PluginCandidate): PluginInfo = mutex.withLock {
+        requireApiCompatible(context, candidate.info.apiVersion)
+        val packageName = candidate.info.packageName
+        val pinned = PluginTrustStore.pinned(context, packageName)
+        if (!AppUtil.debuggable(context) && pinned != null && pinned != candidate.signerSha256) {
+            throw IllegalStateException("插件签名与已安装版本不一致，请先卸载旧版本")
+        }
+        val target = pluginDir.resolve("$packageName$PLUGIN_FILE_SUFFIX")
+        val tempTarget = pluginDir.resolve("$packageName.tmp")
+        try {
+            candidate.file.copyTo(tempTarget, overwrite = true)
+            if (!tempTarget.renameTo(target)) {
+                error("安装插件失败")
+            }
+        } finally {
+            if (tempTarget.exists()) tempTarget.delete()
+        }
+        target.setReadOnly()
+        try {
+            PluginTrustStore.pin(context, packageName, candidate.signerSha256)
+        } catch (throwable: Throwable) {
+            target.delete()
+            throw throwable
+        }
+
+        // 旧实例仍指向旧 inode；清空池与 flow，下次启动加载新版本
+        val running = _pluginPool.entries.firstOrNull {
+            it.value.pluginInfo.packageName == packageName
+        }
+        if (running != null) _pluginPool.remove(running.key)
+        if (_pluginFlow.value?.pluginInfo?.packageName == packageName) {
+            _pluginFlow.value = null
+        }
+        candidate.info.apply { sourcePath = target.absolutePath }
     }
 
-    suspend fun uninstallPlugin(pluginInfo: PluginInfo): Boolean = mutex.withLock {
+    suspend fun uninstallPlugin(context: Context, pluginInfo: PluginInfo): Boolean = mutex.withLock {
         val pluginFile = File(pluginInfo.sourcePath)
         var flag = false
         if (pluginFile.exists()) {
@@ -298,7 +334,77 @@ object PluginManager {
                     }
             }
         }
+        PluginTrustStore.unpin(context, pluginInfo.packageName)
         return@withLock flag
+    }
+    suspend fun uninstallPluginByPackage(context: Context, packageName: String): Boolean = mutex.withLock {
+        val pluginFile = File(pluginDir, "$packageName$PLUGIN_FILE_SUFFIX")
+        val flag = if (pluginFile.exists()) pluginFile.deleteRecursively() else true
+        PluginTrustStore.unpin(context, packageName)
+        val running = _pluginPool.entries.firstOrNull {
+            it.value.pluginInfo.packageName == packageName
+        }
+        if (running != null) _pluginPool.remove(running.key)
+        if (_pluginFlow.value?.pluginInfo?.packageName == packageName) {
+            _pluginFlow.value = null
+        }
+        flag
+    }
+
+    fun isApiCompatible(context: Context, pluginApiVersion: Int): Boolean {
+        val appApiVersion = getAppApiVersion(context)
+        return appApiVersion >= 1 && pluginApiVersion in MIN_SUPPORTED_PLUGIN_API..appApiVersion
+    }
+
+    private fun requireApiCompatible(context: Context, pluginApiVersion: Int) {
+        require(isApiCompatible(context, pluginApiVersion)) {
+            "插件 API 版本 $pluginApiVersion 与当前应用（${getAppApiVersion(context)}）不兼容"
+        }
+    }
+
+    private suspend fun verifyPluginFile(context: Context, pluginInfo: PluginInfo) {
+        requireApiCompatible(context, pluginInfo.apiVersion)
+        if (AppUtil.debuggable(context)) return
+        val pinned = PluginTrustStore.pinned(context, pluginInfo.packageName)
+            ?: throw IllegalStateException("插件缺少信任记录，请重新安装")
+        val actual = PluginSignature.certSha256(context, pluginInfo.sourcePath)
+            ?: throw IllegalStateException("插件签名读取失败")
+        if (actual != pinned) {
+            throw IllegalStateException("插件签名校验失败，已拒绝加载")
+        }
+    }
+
+    private suspend fun migrateLegacyPlugins(context: Context) {
+        val legacyDir = context.getExternalFilesDir("plugins") ?: return
+        if (!legacyDir.isDirectory) return
+        legacyDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(PLUGIN_FILE_SUFFIX) }
+            ?.forEach { legacyFile ->
+                val staged = File(pluginDir, "legacy_${legacyFile.name}")
+                runCatching {
+                    legacyFile.copyTo(staged, overwrite = true)
+                    val info = parsePluginInfo(context.packageManager, staged.absolutePath)
+                    val fingerprint = PluginSignature.certSha256(context, staged.absolutePath)
+                        ?: error("无法读取插件签名")
+                    val target = File(pluginDir, "${info.packageName}$PLUGIN_FILE_SUFFIX")
+                    if (target.exists()) {
+                        staged.delete()
+                    } else {
+                        if (!staged.renameTo(target)) error("迁移插件失败")
+                        target.setReadOnly()
+                        if (isApiCompatible(context, info.apiVersion) &&
+                            PluginTrustStore.pinned(context, info.packageName) == null
+                        ) {
+                            PluginTrustStore.pin(context, info.packageName, fingerprint)
+                        }
+                    }
+                    legacyFile.delete()
+                }.onFailure {
+                    staged.delete()
+                    Timber.e(it, "迁移旧插件失败 ${legacyFile.name}")
+                }
+            }
+        runCatching { legacyDir.delete() }
     }
 
     fun getAppApiVersion(context: Context): Int {

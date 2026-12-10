@@ -15,6 +15,8 @@
 
 也可以在文件管理器中直接打开 .tbp 安装到内部。
 
+安装前会展示插件信息、签名指纹和风险提示，点击「安装（并确认以上风险）」后才会写入内部目录。同一包名更换签名会被拒绝，需要先卸载旧版本。
+
 推荐topic: [tvbox-plugin](https://github.com/topics/tvbox-plugin)
 [插件安装教程](doc/InstallPlugin.md)  
 

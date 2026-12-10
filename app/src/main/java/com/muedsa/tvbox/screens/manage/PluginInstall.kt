@@ -45,6 +45,7 @@ import androidx.tv.material3.Text
 import com.muedsa.compose.tv.theme.outline
 import com.muedsa.compose.tv.widget.RightSideDrawerController
 import com.muedsa.compose.tv.widget.ToastMessageBoxController
+import com.muedsa.tvbox.plugin.PluginCandidate
 import java.io.File
 
 private enum class InstallMode {
@@ -58,6 +59,7 @@ fun popPluginInstall(
     drawerController: RightSideDrawerController,
     toastController: ToastMessageBoxController,
     pluginManageScreenViewModel: PluginManageScreenViewModel,
+    onCandidateReady: (PluginCandidate) -> Unit,
 ) {
     drawerController.pop {
         val context = LocalContext.current
@@ -68,14 +70,13 @@ fun popPluginInstall(
         var url by rememberSaveable { mutableStateOf("") }
         val canPickFile = remember { canOpenDocumentPicker(context) }
 
-        fun onInstalled() {
+        fun onCandidate(candidate: PluginCandidate) {
             installing = false
             drawerController.close()
-            toastController.success("已安装插件")
-            pluginManageScreenViewModel.refreshPluginInfoList()
+            onCandidateReady(candidate)
         }
 
-        fun onInstallFailed(throwable: Throwable) {
+        fun onPrepareFailed(throwable: Throwable) {
             installing = false
             toastController.error(throwable)
         }
@@ -85,10 +86,10 @@ fun popPluginInstall(
         ) { uri ->
             if (uri != null) {
                 installing = true
-                pluginManageScreenViewModel.installPlugin(
+                pluginManageScreenViewModel.prepareCandidate(
                     uri = uri,
-                    onSuccess = { onInstalled() },
-                    onFailure = { onInstallFailed(it) },
+                    onReady = { onCandidate(it) },
+                    onFailure = { onPrepareFailed(it) },
                 )
             }
         }
@@ -192,10 +193,10 @@ fun popPluginInstall(
                     installing = installing,
                     onInstall = { file ->
                         installing = true
-                        pluginManageScreenViewModel.installPlugin(
+                        pluginManageScreenViewModel.prepareCandidate(
                             file = file,
-                            onSuccess = { onInstalled() },
-                            onFailure = { onInstallFailed(it) },
+                            onReady = { onCandidate(it) },
+                            onFailure = { onPrepareFailed(it) },
                         )
                     },
                     onRefresh = { pluginManageScreenViewModel.loadDownloadPluginFiles() },
@@ -208,10 +209,10 @@ fun popPluginInstall(
                     installing = installing,
                     onInstall = {
                         installing = true
-                        pluginManageScreenViewModel.installPluginFromUrl(
+                        pluginManageScreenViewModel.prepareCandidateFromUrl(
                             url = url.trim(),
-                            onSuccess = { onInstalled() },
-                            onFailure = { onInstallFailed(it) },
+                            onReady = { onCandidate(it) },
+                            onFailure = { onPrepareFailed(it) },
                         )
                     },
                     onBack = { mode = InstallMode.Menu },
