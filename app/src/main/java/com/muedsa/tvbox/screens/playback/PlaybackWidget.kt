@@ -14,6 +14,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.ParserException
@@ -94,15 +97,35 @@ fun PlaybackWidget(
 
     LaunchedEffect(key1 = exoplayerHolder) {
         if (exoplayerHolder != null && !disableEpisodeProgression) {
-            val exoPlayer = exoplayerHolder!!
             while (exoplayerHolder != null) {
                 delay(10_000.milliseconds)
+                val exoPlayer = exoplayerHolder ?: break
+                if (!exoPlayer.isPlaying) {
+                    continue
+                }
                 episodeProgress.progress = exoPlayer.currentPosition
                 episodeProgress.duration = exoPlayer.duration
                 episodeProgress.updateAt = System.currentTimeMillis()
                 playbackScreenViewModel.saveEpisodeProgress(episodeProgress)
             }
         }
+    }
+
+    // 进入后台时立即补一次进度，避免 10s 周期丢掉最后几秒
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, exoplayerHolder) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && !disableEpisodeProgression) {
+                exoplayerHolder?.let { exoPlayer ->
+                    episodeProgress.progress = exoPlayer.currentPosition
+                    episodeProgress.duration = exoPlayer.duration
+                    episodeProgress.updateAt = System.currentTimeMillis()
+                    playbackScreenViewModel.saveEpisodeProgress(episodeProgress)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(key1 = exoplayerHolder) {

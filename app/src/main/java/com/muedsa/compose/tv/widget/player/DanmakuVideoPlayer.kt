@@ -5,10 +5,17 @@ import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -70,6 +77,42 @@ fun DanmakuVideoPlayer(
             }
     }
 
+    // 前后台暂停/恢复：仅恢复「因进入后台而暂停」的播放，手动暂停不自动恢复
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var resumeOnStart by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (exoPlayer.playWhenReady || exoPlayer.isPlaying) {
+                        resumeOnStart = true
+                        exoPlayer.pause()
+                        danmakuPlayer.pause()
+                    }
+                }
+
+                Lifecycle.Event.ON_START -> {
+                    if (resumeOnStart) {
+                        resumeOnStart = false
+                        exoPlayer.play()
+                    }
+                }
+
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 组件级释放，避免依赖 AndroidView 的回收时机
+    DisposableEffect(exoPlayer, danmakuPlayer) {
+        onDispose {
+            runCatching { if (!danmakuPlayer.isReleased) danmakuPlayer.release() }
+            runCatching { if (!exoPlayer.isReleased) exoPlayer.release() }
+        }
+    }
+
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = {
@@ -79,9 +122,6 @@ fun DanmakuVideoPlayer(
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 player = exoPlayer
             }
-        },
-        onRelease = {
-            exoPlayer.release()
         }
     )
     AndroidView(
@@ -96,9 +136,6 @@ fun DanmakuVideoPlayer(
                 danmakuPlayer.bindView(it)
                 danmakuPlayer.danmakuPlayerInit()
             }
-        },
-        onRelease = {
-            danmakuPlayer.release()
         }
     )
 
