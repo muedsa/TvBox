@@ -11,6 +11,7 @@ import com.muedsa.tvbox.plugin.LoadedPlugins
 import com.muedsa.tvbox.plugin.PluginCandidate
 import com.muedsa.tvbox.plugin.PluginInfo
 import com.muedsa.tvbox.plugin.PluginManager
+import com.muedsa.tvbox.plugin.PluginRuntimeState
 import com.muedsa.tvbox.room.dao.EpisodeProgressDao
 import com.muedsa.tvbox.room.dao.FavoriteMediaDao
 import com.muedsa.tvbox.store.DataStoreRepo
@@ -65,11 +66,17 @@ class PluginManageScreenViewModel @Inject constructor(
         }
     }
 
+    val runtimeState = PluginManager.runtimeState
+
     fun launchPlugin(
         pluginInfo: PluginInfo,
         onSuccess: () -> Unit,
         onFailure: (e: Throwable) -> Unit
     ) {
+        if (PluginManager.runtimeState.value is PluginRuntimeState.Launching) {
+            onFailure(IllegalStateException("插件正在启动，请稍候"))
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 PluginManager.launchPlugin(

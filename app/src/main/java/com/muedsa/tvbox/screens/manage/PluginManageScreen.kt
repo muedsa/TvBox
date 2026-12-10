@@ -51,6 +51,7 @@ import com.muedsa.compose.tv.widget.LoadingScreen
 import com.muedsa.tvbox.plugin.LoadedPlugins
 import com.muedsa.tvbox.plugin.PluginCandidate
 import com.muedsa.tvbox.plugin.PluginManager
+import com.muedsa.tvbox.plugin.PluginRuntimeState
 import com.muedsa.tvbox.screens.NavigationItems
 import com.muedsa.tvbox.screens.SPECIAL_DESTINATION_PLUGIN_HOME
 import com.muedsa.tvbox.screens.nav
@@ -91,6 +92,7 @@ fun PluginManage(
     val toastController = useLocalToastMsgBoxController()
     val drawerController = useLocalRightSideDrawerController()
     val context = LocalContext.current
+    val runtimeState by pluginManageScreenViewModel.runtimeState.collectAsState()
 
     var deleteMode by remember { mutableStateOf(false) }
     var pendingCandidate by remember { mutableStateOf<PluginCandidate?>(null) }
@@ -144,7 +146,9 @@ fun PluginManage(
                         .focusOnMount(it.packageName)
                         .padding(10.dp),
                     onClick = {
-                        if (deleteMode) {
+                        if ((runtimeState as? PluginRuntimeState.Launching)?.packageName == it.packageName) {
+                            toastController.warning("插件正在启动，请稍候")
+                        } else if (deleteMode) {
                             if (it.isExternalPlugin) {
                                 toastController.warning("外部插件请删除安装的APP")
                             } else {
@@ -189,6 +193,10 @@ fun PluginManage(
                     },
                     subtitle = {
                         Column(modifier = Modifier.padding(start = 5.dp)) {
+                            val running = (runtimeState as? PluginRuntimeState.Running)
+                                ?.plugin?.pluginInfo?.packageName == it.packageName
+                            val launching = (runtimeState as? PluginRuntimeState.Launching)
+                                ?.packageName == it.packageName
                             Text(
                                 modifier = Modifier.basicMarquee(),
                                 text = it.packageName,
@@ -208,10 +216,25 @@ fun PluginManage(
                                 if (it.isExternalPlugin) {
                                     Text(
                                         modifier = Modifier
-                                            .conditional(apiVersion != it.apiVersion) {
+                                            .conditional(!PluginManager.isApiCompatible(context, it.apiVersion)) {
                                                 padding(start = 5.dp)
                                             },
                                         text = "外部",
+                                        color = Color(0XFF_FB_65_42),
+                                        style = style.copy(fontSize = style.fontSize.times(0.8f))
+                                    )
+                                }
+                                if (running) {
+                                    Text(
+                                        modifier = Modifier.padding(start = 5.dp),
+                                        text = "运行中",
+                                        color = Color(0xFF_6D_D5_8C),
+                                        style = style.copy(fontSize = style.fontSize.times(0.8f))
+                                    )
+                                } else if (launching) {
+                                    Text(
+                                        modifier = Modifier.padding(start = 5.dp),
+                                        text = "启动中",
                                         color = Color(0XFF_FB_65_42),
                                         style = style.copy(fontSize = style.fontSize.times(0.8f))
                                     )

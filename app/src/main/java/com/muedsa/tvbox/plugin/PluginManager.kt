@@ -16,10 +16,10 @@ import com.muedsa.util.AppUtil
 import dalvik.system.PathClassLoader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -54,12 +54,19 @@ object PluginManager {
     lateinit var sharedTvBoxContext: SharedTvBoxContext
     private var initialized: Boolean = false
 
-    private var _pluginInfoMap: Map<String, PluginInfo>? = null
-    private val _pluginPool: MutableMap<String, Plugin> = mutableMapOf()
+    private var _session: PluginSession? = null
+    private val _runtimeState = MutableStateFlow<PluginRuntimeState>(PluginRuntimeState.Idle)
+    val runtimeState: StateFlow<PluginRuntimeState> = _runtimeState
     private val _pluginFlow: MutableStateFlow<Plugin?> = MutableStateFlow(null)
     val pluginFlow: StateFlow<Plugin?> = _pluginFlow
+
+    private fun setRuntimeState(state: PluginRuntimeState) {
+        _runtimeState.value = state
+        _pluginFlow.value = (state as? PluginRuntimeState.Running)?.plugin
+    }
+
     fun getCurrentPlugin(): Plugin =
-        pluginFlow.value ?: throw RuntimeException("插件还未初始化")
+        _session?.plugin ?: throw PluginNotReadyException("插件还未启动")
 
     suspend fun init(context: Context, iPv6Status: IPv6Checker.IPv6Status): Boolean = mutex.withLock {
         if (initialized) return@withLock true
@@ -99,9 +106,6 @@ object PluginManager {
     @SuppressLint("QueryPermissionsNeeded")
     suspend fun loadPlugins(context: Context): LoadedPlugins = mutex.withLock {
         val packageManager = context.packageManager
-        _pluginInfoMap = null
-        _pluginPool.clear()
-
         val pluginMap = mutableMapOf<String, PluginInfo>()
         Timber.d("插件目录: ${pluginDir.absolutePath}")
         val invalidFiles = mutableListOf<File>()
@@ -153,8 +157,6 @@ object PluginManager {
                 }
         }
 
-        _pluginInfoMap = pluginMap
-
         return@withLock LoadedPlugins(
             plugins = pluginMap.values.toList(),
             invalidFiles = invalidFiles
@@ -205,37 +207,89 @@ object PluginManager {
         context: Context,
         pluginInfo: PluginInfo,
         pluginDataStore: DataStore<Preferences>
-    ) = mutex.withLock {
-        val pluginFile = File(pluginInfo.sourcePath)
-        if (!pluginFile.exists() || !pluginFile.isFile) throw RuntimeException("plugin file not found")
-        verifyPluginFile(context, pluginInfo)
-        _pluginPool.computeIfAbsent(pluginInfo.sourcePath) {
-            val classLoader = PathClassLoader(pluginFile.path, context.classLoader)
-            try {
-                val pluginClz = classLoader.loadClass(pluginInfo.entryPointImpl)
-                val pluginInstance = pluginClz.getDeclaredConstructor(TvBoxContext::class.java)
-                    .newInstance(
-                        sharedTvBoxContext.createTvBoxContext(
-                            store = PluginPerfStore(
-                                pluginPackage = pluginInfo.packageName,
-                                pluginDataStore = pluginDataStore
-                            )
-                        )
-                    ) as IPlugin
-                runBlocking {
-                    pluginInstance.onInit()
-                }
-                Plugin(
-                    pluginInfo = pluginInfo,
-                    pluginInstance = pluginInstance
-                )
-            } catch (e: Exception) {
-                Timber.e(e)
-                throw RuntimeException("初始化插件失败")
+    ): Plugin = mutex.withLock {
+        val current = _session
+        if (current != null && current.matches(pluginInfo)) {
+            // 同一插件复用实例，只重新通知前台，避免重复 onInit
+            current.plugin.pluginInstance.onLaunched()
+            return@withLock current.plugin
+        }
+        current?.let { stopSession(it) }
+
+        setRuntimeState(PluginRuntimeState.Launching(pluginInfo.packageName))
+        val session = try {
+            createSession(context, pluginInfo, pluginDataStore)
+        } catch (throwable: Throwable) {
+            if (throwable is CancellationException) {
+                setRuntimeState(PluginRuntimeState.Idle)
+            } else {
+                Timber.e(throwable, "创建插件会话失败")
+                setRuntimeState(PluginRuntimeState.Failed(pluginInfo.packageName, throwable))
             }
-        }.let {
-            _pluginFlow.emit(it)
-            it.pluginInstance.onLaunched()
+            throw throwable
+        }
+
+        try {
+            session.plugin.pluginInstance.onLaunched()
+        } catch (throwable: Throwable) {
+            withContext(NonCancellable) { stopSession(session) }
+            if (throwable is CancellationException) {
+                setRuntimeState(PluginRuntimeState.Idle)
+            } else {
+                Timber.e(throwable, "插件 onLaunched 失败")
+                setRuntimeState(PluginRuntimeState.Failed(pluginInfo.packageName, throwable))
+            }
+            throw throwable
+        }
+
+        _session = session
+        setRuntimeState(PluginRuntimeState.Running(session.plugin))
+        session.plugin
+    }
+
+    private suspend fun createSession(
+        context: Context,
+        pluginInfo: PluginInfo,
+        pluginDataStore: DataStore<Preferences>,
+    ): PluginSession {
+        val pluginFile = File(pluginInfo.sourcePath)
+        if (!pluginFile.exists() || !pluginFile.isFile) {
+            throw RuntimeException("plugin file not found")
+        }
+        verifyPluginFile(context, pluginInfo)
+
+        val classLoader = PathClassLoader(pluginFile.path, context.classLoader)
+        var pluginInstance: IPlugin? = null
+        try {
+            val pluginClz = classLoader.loadClass(pluginInfo.entryPointImpl)
+            val instance = pluginClz.getDeclaredConstructor(TvBoxContext::class.java)
+                .newInstance(
+                    sharedTvBoxContext.createTvBoxContext(
+                        store = PluginPerfStore(
+                            pluginPackage = pluginInfo.packageName,
+                            pluginDataStore = pluginDataStore
+                        )
+                    )
+                ) as IPlugin
+            pluginInstance = instance
+            instance.onInit()
+            return PluginSession(
+                plugin = Plugin(pluginInfo = pluginInfo, pluginInstance = instance),
+                classLoader = classLoader,
+            )
+        } catch (throwable: Throwable) {
+            withContext(NonCancellable) {
+                runCatching { pluginInstance?.onDestroy() }
+            }
+            throw throwable
+        }
+    }
+
+    private suspend fun stopSession(session: PluginSession) {
+        _session = null
+        setRuntimeState(PluginRuntimeState.Idle)
+        withContext(NonCancellable) {
+            runCatching { session.destroy() }
         }
     }
 
@@ -286,6 +340,8 @@ object PluginManager {
         if (!AppUtil.debuggable(context) && pinned != null && pinned != candidate.signerSha256) {
             throw IllegalStateException("插件签名与已安装版本不一致，请先卸载旧版本")
         }
+        // 覆盖安装前先销毁同包名的运行中会话
+        _session?.takeIf { it.pluginInfo.packageName == packageName }?.let { stopSession(it) }
         val target = pluginDir.resolve("$packageName$PLUGIN_FILE_SUFFIX")
         val tempTarget = pluginDir.resolve("$packageName.tmp")
         try {
@@ -304,18 +360,12 @@ object PluginManager {
             throw throwable
         }
 
-        // 旧实例仍指向旧 inode；清空池与 flow，下次启动加载新版本
-        val running = _pluginPool.entries.firstOrNull {
-            it.value.pluginInfo.packageName == packageName
-        }
-        if (running != null) _pluginPool.remove(running.key)
-        if (_pluginFlow.value?.pluginInfo?.packageName == packageName) {
-            _pluginFlow.value = null
-        }
+        // 当前会话已在上方销毁；下次启动会使用新文件
         candidate.info.apply { sourcePath = target.absolutePath }
     }
 
     suspend fun uninstallPlugin(context: Context, pluginInfo: PluginInfo): Boolean = mutex.withLock {
+        _session?.takeIf { it.pluginInfo.packageName == pluginInfo.packageName }?.let { stopSession(it) }
         val pluginFile = File(pluginInfo.sourcePath)
         var flag = false
         if (pluginFile.exists()) {
@@ -338,16 +388,10 @@ object PluginManager {
         return@withLock flag
     }
     suspend fun uninstallPluginByPackage(context: Context, packageName: String): Boolean = mutex.withLock {
+        _session?.takeIf { it.pluginInfo.packageName == packageName }?.let { stopSession(it) }
         val pluginFile = File(pluginDir, "$packageName$PLUGIN_FILE_SUFFIX")
         val flag = if (pluginFile.exists()) pluginFile.deleteRecursively() else true
         PluginTrustStore.unpin(context, packageName)
-        val running = _pluginPool.entries.firstOrNull {
-            it.value.pluginInfo.packageName == packageName
-        }
-        if (running != null) _pluginPool.remove(running.key)
-        if (_pluginFlow.value?.pluginInfo?.packageName == packageName) {
-            _pluginFlow.value = null
-        }
         flag
     }
 
