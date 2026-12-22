@@ -104,32 +104,21 @@ class MediaDetailScreenViewModel @Inject constructor(
         }
     }
 
-    private val _selectedDanmakuProviderFlow = MutableStateFlow<String?>(
-        danmakuService.getProviders().firstOrNull()
-    )
-    val selectedDanmakuProviderFlow: StateFlow<String?> = _selectedDanmakuProviderFlow
-
     private val _danmakuMediaSearchQueryFlow = MutableStateFlow<String?>(null)
 
     private val _danmakuMediaListFlow =
-        combine(_mediaDetailFlow, _selectedDanmakuProviderFlow, _danmakuMediaSearchQueryFlow) { wrapper, danmakuProvider, searchQuery ->
+        combine(_mediaDetailFlow, _danmakuMediaSearchQueryFlow) { wrapper, searchQuery ->
             if (wrapper.data != null
                 && !wrapper.data.third.enableCustomDanmakuList
                 && !wrapper.data.third.enableCustomDanmakuFlow
             ) {
-                val dp = danmakuProvider ?: danmakuService.getProviders().firstOrNull()
-                if (dp != null) {
-                    try {
-                        val list = danmakuService.searchMedia(
-                            provider = dp,
-                            keyword = searchQuery ?: wrapper.data.third.title
-                        )
-                        Pair(wrapper.data, list)
-                    } catch (throwable: Throwable) {
-                        Timber.e(throwable)
-                        Pair(wrapper.data, emptyList())
-                    }
-                } else {
+                try {
+                    val list = danmakuService.searchMedia(
+                        keyword = searchQuery ?: wrapper.data.third.title
+                    )
+                    Pair(wrapper.data, list)
+                } catch (throwable: Throwable) {
+                    Timber.e(throwable)
                     Pair(wrapper.data, emptyList())
                 }
             } else Pair(wrapper.data, null)
@@ -200,14 +189,6 @@ class MediaDetailScreenViewModel @Inject constructor(
             _refreshFavoriteFlow.update {
                 it + 1
             }
-        }
-    }
-
-    fun getDanmakuProviders() = danmakuService.getProviders()
-
-    fun changeDanmakuProvider(selected: String) {
-        viewModelScope.launch {
-            _selectedDanmakuProviderFlow.emit(selected)
         }
     }
 
@@ -303,7 +284,6 @@ class MediaDetailScreenViewModel @Inject constructor(
                         mediaDetail = wrapper.data.third,
                         favorite = favoritePair.second != null,
                         progressMap = progressMapPair.second,
-                        danmakuProviders = danmakuService.getProviders(),
                         danmakuMediaList = danmakuMediaListPair.second,
                         danmakuMediaInfo = danmakuMediaDetailPair.second
                     )
@@ -323,7 +303,6 @@ sealed interface MediaDetailScreenUiState {
         val mediaDetail: MediaDetail,
         val favorite: Boolean,
         val progressMap: Map<String, EpisodeProgressModel>,
-        val danmakuProviders: Set<String>,
         val danmakuMediaList: List<DanmakuMedia>?, // 为null表示插件禁用了弹幕搜索
         val danmakuMediaInfo: DanmakuMedia?,
     ) : MediaDetailScreenUiState

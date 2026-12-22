@@ -5,13 +5,8 @@ import androidx.room.Room
 import com.muedsa.tvbox.danmaku.DanmakuService
 import com.muedsa.tvbox.danmaku.dandanplay.DanDanPlayApiService
 import com.muedsa.tvbox.danmaku.dandanplay.DanDanPlayAuthInterceptor
+import com.muedsa.tvbox.danmaku.dandanplay.DanDanPlayConfig
 import com.muedsa.tvbox.danmaku.dandanplay.DanDanPlayDanmakuProvider
-import com.muedsa.tvbox.danmaku.iqiyi.IqiyiDanmakuProvider
-import com.muedsa.tvbox.danmaku.iqiyi.IqiyiSearchApiService
-import com.muedsa.tvbox.danmaku.tencent.TencentDanmakuProvider
-import com.muedsa.tvbox.danmaku.tencent.TencentVideoApiService
-import com.muedsa.tvbox.danmaku.youku.YoukuApiService
-import com.muedsa.tvbox.danmaku.youku.YoukuDanmakuProvider
 import com.muedsa.tvbox.room.AppDatabase
 import com.muedsa.tvbox.store.DataStoreRepo
 import com.muedsa.tvbox.store.PluginPerfStore
@@ -92,74 +87,23 @@ internal object AppModule {
 
     @Provides
     @Singleton
-    fun provideDanDanPlayDanmakuProvider(
+    fun provideDanmakuService(
         @ApplicationContext context: Context,
         okHttpCache: Cache,
-    ) = DanDanPlayDanmakuProvider(
-            danDanPlayApiService = createJsonRetrofit(
-                baseUrl = "https://api.dandanplay.net/api/",
-                service = DanDanPlayApiService::class.java,
-                okHttpClient = createOkHttpClient(debug = AppUtil.debuggable(context)) {
-                    cache(okHttpCache)
-                    addInterceptor(DanDanPlayAuthInterceptor())
-                    addNetworkInterceptor(OkHttpCacheInterceptor())
-                }
-            )
-        )
-
-    @Provides
-    @Singleton
-    fun provideIqiyiDanmakuProvider(okHttpClient: OkHttpClient) = IqiyiDanmakuProvider(
-        okHttpClient = okHttpClient,
-        iqiyiSearchApiService = createJsonRetrofit(
-            baseUrl = "https://search.video.iqiyi.com/",
-            service = IqiyiSearchApiService::class.java,
-            okHttpClient = okHttpClient,
-        ),
-    )
-
-    @Provides
-    @Singleton
-    fun provideYoukuDanmakuProvider(
-        cookieSaver: SharedCookieSaver,
-        okHttpClient: OkHttpClient,
-    ) = YoukuDanmakuProvider(
-        cookieSaver = cookieSaver,
-        okHttpClient = okHttpClient,
-        youkuApiService = createJsonRetrofit(
-            baseUrl = "https://openapi.youku.com/",
-            service = YoukuApiService::class.java,
-            okHttpClient = okHttpClient,
-        ),
-    )
-
-    @Provides
-    @Singleton
-    fun provideTencentDanmakuProvider(
-        okHttpClient: OkHttpClient,
-    ) = TencentDanmakuProvider(
-        tencentVideoApiService = createJsonRetrofit(
-            baseUrl = "https://pbaccess.video.qq.com/",
-            service = TencentVideoApiService::class.java,
-            okHttpClient = okHttpClient,
-        ),
-    )
-
-    @Provides
-    @Singleton
-    fun provideDanmakuService(
-        danDanPlayDanmakuProvider: DanDanPlayDanmakuProvider,
-        iqiyiDanmakuProvider: IqiyiDanmakuProvider,
-        youkuDanmakuProvider: YoukuDanmakuProvider,
-        tencentDanmakuProvider: TencentDanmakuProvider,
-    ) = DanmakuService().also {
-        if (BuildConfig.DANDANPLAY_APP_ID.isNotEmpty()
-            && BuildConfig.DANDANPLAY_APP_SECRET.isNotEmpty()
-        ) {
-            it.register(danDanPlayDanmakuProvider)
+    ): DanmakuService {
+        if (!DanDanPlayConfig.isConfigured) {
+            return DanmakuService(provider = null)
         }
-        it.register(iqiyiDanmakuProvider)
-        it.register(youkuDanmakuProvider)
-        it.register(tencentDanmakuProvider)
+        val apiService = createJsonRetrofit(
+            baseUrl = DanDanPlayConfig.baseUrl,
+            service = DanDanPlayApiService::class.java,
+            okHttpClient = createOkHttpClient(debug = AppUtil.debuggable(context)) {
+                cache(okHttpCache)
+                // 网络拦截器：每个实际请求（含重定向）都按 host 决定是否加 token
+                addNetworkInterceptor(DanDanPlayAuthInterceptor())
+                addNetworkInterceptor(OkHttpCacheInterceptor())
+            }
+        )
+        return DanmakuService(provider = DanDanPlayDanmakuProvider(apiService))
     }
 }

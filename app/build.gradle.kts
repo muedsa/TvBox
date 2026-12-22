@@ -15,6 +15,14 @@ val keystoreProperties = Properties()
 if (keystorePropertiesFile.exists() && keystorePropertiesFile.canRead()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
+val danDanPlayUrl = (keystoreProperties.getProperty("muedsa.danDanPlay.url") ?: "").trim()
+val danDanPlayHeaders = (keystoreProperties.getProperty("muedsa.danDanPlay.headers") ?: "").trim()
+
+fun escapeBuildConfigString(value: String): String =
+    value.replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
 
 android {
     namespace = "com.muedsa.tvbox"
@@ -48,13 +56,13 @@ android {
     defaultConfig {
         buildConfigField(
             "String",
-            "DANDANPLAY_APP_ID",
-            "\"${keystoreProperties["muedsa.danDanPlay.appId"]}\""
+            "DANDANPLAY_URL",
+            "\"${escapeBuildConfigString(danDanPlayUrl)}\""
         )
         buildConfigField(
             "String",
-            "DANDANPLAY_APP_SECRET",
-            "\"${keystoreProperties["muedsa.danDanPlay.appSecret"]}\""
+            "DANDANPLAY_HEADERS",
+            "\"${escapeBuildConfigString(danDanPlayHeaders)}\""
         )
     }
 

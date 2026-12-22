@@ -26,6 +26,7 @@ Minimum Android Version: [API 24(Android 7.0 Nougat)](https://developer.android.
 ## Development
 - API: https://github.com/muedsa/TvBoxPlugin
 - PluginDemo: https://github.com/muedsa/TvBoxDemoPlugin
+- DandanPlay 通过代理访问；在 `keystore.properties` 配置 `muedsa.danDanPlay.url`（完整 base URL，如 `https://ddp.muedsa.com/api/`）与 `muedsa.danDanPlay.headers`（每行 `key=value`，多个用 `\n` 分隔），未配置 url 时不启用该弹幕源。
 
 ## Preview
 [Screenshots](doc/SCREENSHOT.md)  

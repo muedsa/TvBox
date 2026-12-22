@@ -227,12 +227,9 @@ fun MediaDetailWidget(
                     }
                 }
 
-                // 切换弹幕匹配剧集
+                // 弹幕匹配剧集
                 if (danmakuMediaList != null) {
                     item {
-                        DanmakuProviderSelectorWidget(
-                            mediaDetailScreenViewModel = mediaDetailScreenViewModel,
-                        )
                         Text(
                             text = "弹幕匹配: ",
                             color = MaterialTheme.colorScheme.onBackground,
