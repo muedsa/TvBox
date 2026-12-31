@@ -17,7 +17,7 @@ akdanmaku = "1.0.3"
 datastore = "1.2.1"
 room = "2.8.5"
 paging = "3.5.0"
-kotlin-binary-compatibility-validator = "0.18.1"
+kotlin-binary-compatibility-validator = "0.18.2"
 conscrypt = "2.10.0"
 
 [libraries]
